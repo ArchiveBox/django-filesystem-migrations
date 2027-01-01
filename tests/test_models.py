@@ -7,7 +7,7 @@ from shutil import copy2
 import pytest
 from django.core.files import File as DjangoFile
 from django.core.files.storage import FileSystemStorage
-from django.db import connection, models
+from django.db import connection, models, transaction
 from django.test.utils import isolate_apps
 
 from django_filesystem_migrations import Filesystem, Migration
@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @isolate_apps()
 def test_publish_attachment(tmp_path):
-    from django_filesystem_migrations.models import File, ModelWithFilesystem
+    from django_filesystem_migrations.models import File, ModelWithFilesystem, missing_files
 
     local = FileSystemStorage(location=tmp_path / "local")
     remote = FileSystemStorage(location=tmp_path / "remote")
@@ -74,8 +74,23 @@ def test_publish_attachment(tmp_path):
         attachment.save(update_fields=iter(["mimetype", "path"]))
         attachment.refresh_from_db()
         assert attachment.mimetype == "application/toml"
+        catalog = Catalog(location=local.location)
         for root in ("", "/"):
-            assert list(Catalog().children(root)) == [(key, attachment.size)]
+            assert list(catalog.children(root)) == [(key, attachment.size)]
+        assert catalog.listdir("") == (["1", "2"], [])
+        assert catalog.listdir(str(Path(key).parent)) == ([], ["LICENSE", "pyproject.toml"])
+
+        # A second pass can race with a previous insert and owner deletion.
+        # Only the live document's new file should remain to be inserted.
+        deleted = Document.objects.create()
+        other = {"document_id": deleted.pk, "path": key}
+        deleted.delete()
+        new = {"document_id": document.pk, "path": (Path(key).parent / "LICENSE").as_posix()}
+        batch = [other, {"document_id": document.pk, "path": key}, new, new]
+        with transaction.atomic():
+            registered, fresh = missing_files(Document.objects.all(), Attachment.objects.all(), "document_id", batch)
+            assert registered == {document.pk}
+            assert fresh == [new]
         assert not remote.exists(key)
         digest = hashlib.sha256((ROOT / "pyproject.toml").read_bytes()).hexdigest()
         assert attachment.publish(remote) == digest

@@ -171,3 +171,64 @@ def test_merge_rejects_file_at_destination(tmp_path):
     with pytest.raises(MigrationError):
         move_tree(source, target)
     assert target.read_bytes() == (ROOT / "LICENSE").read_bytes()
+
+
+def test_stream_restore_and_evict(tmp_path):
+    from django_filesystem_migrations.files import local_outputs, remove_uploaded
+
+    remote = FileSystemStorage(location=tmp_path / "remote")
+
+    class Storage(LocalStorage):
+        @property
+        def remote(self):
+            return remote
+
+    local = tmp_path / "local"
+    storage = Storage(location=local)
+    remote_root = Path(remote.location)
+    remote_root.mkdir()
+    copy2(ROOT / "LICENSE", remote_root)
+    (remote_root / "terms").symlink_to("LICENSE")
+    original = (ROOT / "LICENSE").read_bytes()
+    assert b"".join(storage.chunks("LICENSE")) == original
+    assert not local.exists()
+    link = storage.restore("terms")
+    assert link.is_symlink() and link.read_bytes() == original
+    body = local / "LICENSE"
+    aliases = {}
+    entries = dict(local_outputs(local, local, aliases=aliases))
+    assert set(entries) == {"LICENSE"}
+    assert aliases["terms"][0] == "LICENSE"
+    assert not remove_uploaded(body, entries["LICENSE"], hashlib.sha256((ROOT / "README.md").read_bytes()).hexdigest())
+    assert body.read_bytes() == original
+    assert remove_uploaded(body, entries["LICENSE"], hashlib.sha256(original).hexdigest(), aliases=[(link, local, "LICENSE")])
+    assert not link.is_symlink() and not body.exists()
+    assert (remote_root / "terms").read_bytes() == original
+    (remote_root / "external").symlink_to("../LICENSE")
+    with pytest.raises(SuspiciousFileOperation):
+        storage.restore("external")
+    assert not (local / "external").is_symlink()
+
+
+def test_upload_queue_finishes_writes_before_releasing_the_owner(tmp_path):
+    from contextlib import ExitStack
+
+    from django_filesystem_migrations.uploads import UploadQueue, upload_file
+
+    local = LocalStorage(location=ROOT)
+    destination = FileSystemStorage(location=tmp_path)
+    names = ["LICENSE", "pyproject.toml", "README.md"]
+
+    def check_published():
+        for name in names:
+            assert (tmp_path / name).read_bytes() == (ROOT / name).read_bytes()
+
+    with ExitStack() as stack:
+        queue = UploadQueue(stack)
+        stack.callback(check_published)
+        for name in names:
+            queue.submit(name, upload_file, local, name, remote=destination)
+        for future, name in queue.completed(keep=1):
+            assert future.result() == hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+        assert len(queue) == 1
+        # An interrupted scan leaves the final write to the exit stack.

@@ -68,3 +68,26 @@ class File(models.Model):
             if fields is not None:
                 fields.update(("size", "mimetype"))
         super().save(*args, **kwargs)
+
+
+def missing_files(owners, files, owner_id: str, batch):
+    """Return previously populated owners and missing rows inside the caller's insert transaction."""
+    # The caller finishes all filesystem work before locking. A deletion or a
+    # layout change between scan and registration must only skip that owner.
+    ids = {item[owner_id] for item in batch}
+    live = set(owners.select_for_update().filter(pk__in=ids).order_by("pk").values_list("pk", flat=True))
+    if not live:
+        return set(), []
+    rows = files.filter(**{f"{owner_id}__in": live})
+    # Even if this batch is entirely new, other keys in the same directory
+    # mean a publisher must reconcile it before assuming an empty destination.
+    registered = set(rows.order_by().values_list(owner_id, flat=True).distinct())
+    paths = {item["path"] for item in batch if item[owner_id] in live}
+    present = set(rows.filter(path__in=paths).values_list(owner_id, "path")) if registered else set()
+    fresh = []
+    for item in batch:
+        key = item[owner_id], item["path"]
+        if key[0] in live and key not in present:
+            fresh.append(item)
+            present.add(key)
+    return registered, fresh

@@ -43,3 +43,9 @@ Migration(source, target, forwards, backwards=None, source_path=None)
 `file.publish(remote, *, replace=False)` reads local bytes, publishes the same key to a Django storage backend and returns a hexadecimal SHA-256 digest. Identical existing content is accepted. Different content raises `FileExistsError` by default. Replacement depends on backend support. Publication runs synchronously in the calling worker.
 
 Subclass `django_filesystem_migrations.storage.LocalStorage` to provide a `remote` property and optionally `recorded(name)`, a queryset scoped to the owner of that key. Writes stay local. Missing read-only opens can fall through to the remote. `exists()`, `size()` and `children()` can consult the file catalog without a network listing.
+
+`local.listdir(path)` combines local entries with immediate children in the catalog. `local.chunks(name)` streams a local or remote file. `local.restore(name)` materializes missing bytes and recreates relative links after their targets are present. Override `restore_root(path)` to restrict links to an owner's directory.
+
+The optional `s3` extra provides `django_filesystem_migrations.s3.S3Storage`. Its `open_range(name, start, stop)` reads from `start` up to but excluding `stop`. Use `existing_outputs(prefix)` to share one paginated listing across a batch of uploads.
+
+`django_filesystem_migrations.models.missing_files(owners, files, owner_id, batch)` takes two querysets, the foreign key attribute name and a batch of field dictionaries. It returns the IDs of owners with existing files and the missing records to insert. Finish scanning first, then call it and insert the returned rows in the same short transaction.

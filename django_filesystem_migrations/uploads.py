@@ -4,6 +4,7 @@ import hashlib
 import os
 import stat
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
 
 from django.core.files import File
@@ -11,6 +12,40 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 
 from .storage import cached_sha256, compare_remote, fingerprint
+
+UPLOAD_BATCH_SIZE = 64
+SMALL_UPLOAD_BYTES = 256 * 1024
+
+# A page of small writes can run concurrently without buffering more than
+# 16 MiB of payloads. Multipart uploads have their own internal parallelism.
+uploads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="upload")
+small_uploads = ThreadPoolExecutor(max_workers=UPLOAD_BATCH_SIZE, thread_name_prefix="small-upload")
+
+
+class UploadQueue:
+    """Drain completed transfers in completion order, retaining a page in flight."""
+
+    def __init__(self, stack):
+        self.stack = stack
+        self.jobs = {}
+
+    def __len__(self):
+        return len(self.jobs)
+
+    def submit(self, context, operation, *args, small=False, **kwargs):
+        if self.stack is not None:
+            # Register after the caller has acquired its upload claim. Even
+            # a failed directory scan must finish PUTs before releasing it.
+            self.stack.callback(wait, self.jobs)
+            self.stack = None
+        pool = small_uploads if small else uploads
+        self.jobs[pool.submit(operation, *args, **kwargs)] = context
+
+    def completed(self, keep=0):
+        for job in as_completed(self.jobs):
+            yield job, self.jobs.pop(job)
+            if len(self.jobs) <= keep:
+                break
 
 
 def _destination(remote, name):

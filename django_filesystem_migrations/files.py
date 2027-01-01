@@ -1,14 +1,19 @@
 """Merge layout directories without replacing conflicting output files."""
 
 import filecmp
+import logging
 import os
 import shutil
 import stat
 from collections.abc import Callable
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import Path
 
 from atomicwrites import atomic_write
+
+from .storage import LocalStorage, fingerprint
+
+logger = logging.getLogger(__name__)
 
 
 class MigrationError(RuntimeError):
@@ -130,3 +135,112 @@ def move_tree(
     if not trees_match(old_dir, new_dir, preserved=preserved):
         raise MigrationError(f"Migration incomplete: {old_dir}")
     return old_dir, new_dir
+
+
+def local_outputs(root, base, *, since=0, directories=None, aliases=None, valid_name=LocalStorage.valid_name, skip=None, priority=None):
+    """Yield keys and lstat results, optionally collecting links without following them."""
+    if not root.resolve(strict=True).is_relative_to(base.resolve()):
+        raise ValueError(f"Invalid storage directory: {root}")
+    # Validate the shared prefix once. Building a Path and recomputing its
+    # relative name for every file dominates a warm reconciliation.
+    relative = root.relative_to(base)
+    if relative.parts and not valid_name(relative.as_posix()):
+        return
+    pending = [(root, relative.as_posix() + "/" if relative.parts else "")]
+    while pending:
+        directory, prefix = pending.pop()
+        signature = None
+        if directories is not None:
+            # A nested addition leaves ancestor timestamps untouched.
+            # Revisit child directories even on a parent cache hit.
+            info = os.lstat(directory)
+            if not stat.S_ISDIR(info.st_mode):
+                continue
+            signature = fingerprint(info)
+            cached = directories.get(directory)
+            if cached and cached[0] == signature:
+                pending.extend(reversed(cached[1]))
+                continue
+        dirs = []
+        # Close the directory before yielding a batch to a slow remote PUT.
+        # DirEntry keeps the native path for lstat without resolving symlinks.
+        with os.scandir(directory) as entries:
+            children = list(entries)
+        for entry in children:
+            if skip is not None and skip(prefix, entry):
+                continue
+            if not valid_name(entry.name):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                dirs.append((entry.path, prefix + entry.name + "/"))
+            elif aliases is not None and entry.is_symlink():
+                # lstat/readlink also work after cache eviction. Following the
+                # symlink would lose paths whose targets exist only remotely
+                # and could walk outside this directory or into a directory loop.
+                relative = entry.path[len(os.fspath(root)) + 1 :]
+                aliases[relative] = (os.readlink(entry.path), fingerprint(os.lstat(entry.path)))
+            elif entry.is_file(follow_symlinks=False):
+                info = os.lstat(entry.path)
+                if stat.S_ISREG(info.st_mode) and info.st_ctime_ns >= since:
+                    yield prefix + entry.name, info
+        if directory == root and priority is not None:
+            dirs.sort(key=lambda item: priority(os.path.basename(item[0])))
+        if directories is not None:
+            # Save the pre-listing signature so a concurrent create invalidates
+            # the entry. A full scan does not need this cache.
+            directories[directory] = signature, dirs
+        pending.extend(reversed(dirs))
+
+
+def remove_uploaded(path, info, digest, *, aliases=(), temp_prefix=".evict-"):
+    from uuid import uuid4
+
+    # Rename changes ctime. Pin the local inode and compare its contents
+    # across the rename so a writer restoring size and mtime cannot fool us.
+    # This only runs for eviction and never reads from the bucket.
+    with path.open("rb") as source:
+        if fingerprint(os.fstat(source.fileno())) != fingerprint(info):
+            return False
+        if file_digest(source, "sha256").hexdigest() != digest:
+            return False
+        if fingerprint(os.fstat(source.fileno())) != fingerprint(info):
+            return False
+        # Browsing links are local views of a single uploaded body. Retire
+        # them first so an interruption cannot leave links without a target.
+        for alias, root, target in aliases:
+            try:
+                if alias.parent.resolve() != alias.parent or os.readlink(alias) != target:
+                    continue
+                alias.unlink()
+            except FileNotFoundError:
+                continue
+            for directory in alias.parents:
+                if directory == root:
+                    break
+                try:
+                    directory.rmdir()
+                except OSError:
+                    break
+        staged = path.with_name(f"{temp_prefix}{uuid4().hex}")
+        path.rename(staged)
+        removed = False
+        try:
+            current = staged.lstat()
+            if fingerprint(current)[:-1] != fingerprint(info)[:-1] or current.st_nlink != 1:
+                return False
+            source.seek(0)
+            if file_digest(source, "sha256").hexdigest() != digest or fingerprint(staged.lstat()) != fingerprint(current):
+                return False
+            staged.unlink()
+            removed = True
+            return True
+        finally:
+            if not removed:
+                # Never overwrite another producer's replacement. Keep the
+                # displaced entry for recovery if the original path is busy.
+                try:
+                    os.link(staged, path, follow_symlinks=False)
+                except OSError:
+                    logger.exception("Retained concurrent write to %s at %s", path, staged)
+                else:
+                    staged.unlink()
