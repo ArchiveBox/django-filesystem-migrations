@@ -1,51 +1,229 @@
 # API reference
 
-## ModelWithFilesystem
+- `django_filesystem_migrations` · [`Migration`](#migration) · [`Filesystem`](#filesystem)
+- `files` · [`MigrationError`](#migrationerror) · [`trees_match`](#trees_match) · [`move_tree`](#move_tree) · [`local_outputs`](#local_outputs)
+- `models` · [`ModelWithFilesystem`](#modelwithfilesystem) · [`File`](#file) · [`missing_files`](#missing_files)
+- `s3` · [`S3Storage`](#s3storage)
+- `storage` · [`LocalStorage`](#localstorage) · [`compare_remote`](#compare_remote)
+- `uploads` · [`upload_file`](#upload_file)
 
-Import `ModelWithFilesystem` and `File` from `django_filesystem_migrations.models`. Both are abstract. Applications choose their concrete tables and relationships.
+### `Migration`
 
-Declare `filesystem = Filesystem(...)` on the concrete model. Django adds an indexed `fs_version` character field with the current version as its default. The field fits the longest declared version, with a minimum width of 10 characters. Use `row.fs_migration_needed` to compare that field with `row.filesystem.current`.
+[`from django_filesystem_migrations import Migration`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/__init__.py#L19)
 
-`row.get_storage_path_for_version(version=None)` computes the path for a layout. Omitting the version returns the latest layout's path. Pass `row.fs_version` for the layout recorded on the row.
+Describe one step between layouts. Give `source` either one version or a tuple of versions sharing a
+successor. Each version needs a unique route to the latest layout. Use `source_path(row)` to locate a historical
+directory when the normal path function cannot.
 
-## Filesystem and Migration
+Both `forwards(row, source, destination)` and `backwards(row, source, destination)` receive paths in the
+direction of travel. Make each operation safe to repeat after partial work. Return a pair of paths for
+deferred cleanup or `None` when there is nothing to clean up.
 
-Import both from `django_filesystem_migrations`.
+`Migration(source, target, forwards, backwards=None, source_path=None)`
+
+### `Filesystem`
+
+[`from django_filesystem_migrations import Filesystem`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/__init__.py#L38)
+
+Declare this on a concrete [`ModelWithFilesystem`](#modelwithfilesystem). Supply `path(row, version)` returning a local
+`Path` and an ordered sequence of migrations. The final target becomes `current`. The `paths` mapping records
+the next version for every source. Use `normalize` to map historical spellings to declared versions.
+
+Django adds an indexed `fs_version` field defaulting to the latest version. Its width fits the longest version
+with a minimum of ten characters. `help_text` describes this field. `modified_field` names an optional timestamp
+to update with the version. Use `finish(row, original_version, source_dir, moved)` to reconcile file metadata
+and perform verified cleanup after the last step, before the row is updated.
 
 ```python
-Filesystem(*, path, migrations, help_text="", modified_field=None,
-           normalize=str, finish=None)
-Migration(source, target, forwards, backwards=None, source_path=None)
+Filesystem(
+    *, path, migrations, help_text='', modified_field=None, normalize=str,
+    finish=None,
+)
 ```
 
-- `path(row, version)` returns a local `Path`. The last migration's target defines `current`.
-- `source` is a version string or tuple of versions sharing a successor. Each source must have one route to the current version. `paths` maps each source to its next version.
-- `normalize(version)` maps historical spellings to declared versions for `supports()` and `migrate()`.
-- `source_path(row)` can locate a historical path for a forward step.
-- `forwards(row, source, destination)` and `backwards(row, source, destination)` receive paths in the direction of travel. Return a pair of paths for deferred cleanup or `None`. Make steps safe to repeat after partial work.
-- `finish(row, original_version, source_dir, moved)` runs after the last step and before the database update. Use it for metadata reconciliation and verified cleanup.
-- `modified_field` names an optional timestamp updated alongside `fs_version`. `help_text` configures the Django field.
+#### `Filesystem.supports`
 
-`filesystem.supports(version)` checks whether a version is known. `filesystem.plan(version, target)` takes declared versions and returns ordered triples of destination version, operation and optional source locator. Unknown versions or disconnected routes raise `ValueError`. Missing reverse operations raise Django's `IrreversibleError` before any files move.
+Check whether a version is recognized after applying `normalize`.
 
-`filesystem.migrate(row, *, target=None, source_dir=None)` defaults to the current version. An explicit source directory overrides the first step's lookup. The method returns the collected path pairs. A no-op returns an empty list. On failure it restores the in-memory version and propagates the exception. Completed filesystem changes remain on disk. A saved row advances only if the database still records its starting version. Reload the row to check for a concurrent change or deletion.
+`supports(version: str) -> bool`
 
-## Directory operations
+#### `Filesystem.plan`
 
-`django_filesystem_migrations.files.move_tree(old_dir, new_dir, *, preserve=None, preserved=None)` tries a rename, then copies and checks the source entries if a merge or cross-device move is needed. A copy leaves the source for the caller to clean up. Conflicting files raise `MigrationError` unless a top-level file has an explicit preservation rule.
+Return ordered triples of destination version, operation and optional source locator for declared
+versions. An unknown or disconnected version raises `ValueError`. A missing reverse operation raises
+Django’s `IrreversibleError` before any files move.
 
-`trees_match(old_dir, new_dir, *, preserved=None)` checks that each source entry survived. Additional destination files are allowed. `preserve(source, destination_file)` saves a conflicting file. `preserved(source, destination_directory)` locates that saved copy for verification.
+`plan(version, target)`
 
-## File and LocalStorage
+#### `Filesystem.migrate`
 
-`File.path` is a Django FileField. Saving a path populates `size` and fills an empty `mimetype`. Override `guess_mimetype(path)` to customize detection. Bulk inserts must supply their metadata.
+Move the row to `target` or the current layout. An explicit `source_dir` overrides the first lookup.
+Return the collected path pairs, or an empty list if no step was needed.
 
-`file.publish(remote, *, replace=False)` reads local bytes, publishes the same key to a Django storage backend and returns a hexadecimal SHA-256 digest. Identical existing content is accepted. Different content raises `FileExistsError` by default. Replacement depends on backend support. Publication runs synchronously in the calling worker.
+On failure the in-memory version is restored and the exception propagates. Completed filesystem operations
+remain on disk. A saved row advances only if the database still holds its starting version. Reload the row
+to check for a concurrent change or deletion.
 
-Subclass `django_filesystem_migrations.storage.LocalStorage` to provide a `remote` property and optionally `recorded(name)`, a queryset scoped to the owner of that key. Writes stay local. Missing read-only opens can fall through to the remote. `exists()`, `size()` and `children()` can consult the file catalog without a network listing.
+`migrate(instance, *, target=None, source_dir=None)`
 
-`local.listdir(path)` combines local entries with immediate children in the catalog. `local.chunks(name)` streams a local or remote file. `local.restore(name)` materializes missing bytes and recreates relative links after their targets are present. Override `restore_root(path)` to restrict links to an owner's directory.
+### `MigrationError`
 
-The optional `s3` extra provides `django_filesystem_migrations.s3.S3Storage`. Its `open_range(name, start, stop)` reads from `start` up to but excluding `stop`. Use `existing_outputs(prefix)` to share one paginated listing across a batch of uploads.
+[`from django_filesystem_migrations.files import MigrationError`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/files.py#L19)
 
-`django_filesystem_migrations.models.missing_files(owners, files, owner_id, batch)` takes two querysets, the foreign key attribute name and a batch of field dictionaries. It returns the IDs of owners with existing files and the missing records to insert. Finish scanning first, then call it and insert the returned rows in the same short transaction.
+A filesystem operation could not preserve the original data.
+
+### `trees_match`
+
+[`from django_filesystem_migrations.files import trees_match`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/files.py#L23)
+
+Check that every source entry survived the move. Extra destination files are allowed.
+Supply `preserved(source, destination_directory)` to locate a saved copy of a conflicting file.
+
+`trees_match(old_dir, new_dir, *, preserved=None)`
+
+### `move_tree`
+
+[`from django_filesystem_migrations.files import move_tree`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/files.py#L57)
+
+Try a rename first. A merge or cross-device move copies the tree and verifies the result,
+leaving the original for the caller to clean up. A conflict raises [`MigrationError`](#migrationerror) unless
+`preserve(source, destination_file)` saves the conflicting top-level file. Supply `preserved`
+so [`trees_match()`](#trees_match) can find that copy.
+
+`move_tree(old_dir, new_dir, *, preserve=None, preserved=None)`
+
+### `local_outputs`
+
+[`from django_filesystem_migrations.files import local_outputs`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/files.py#L146)
+
+Yield keys and lstat results, optionally collecting links without following them.
+
+```python
+local_outputs(
+    root, base, *, since=0, directories=None, aliases=None,
+    valid_name=LocalStorage.valid_name, skip=None, priority=None,
+)
+```
+
+### `ModelWithFilesystem`
+
+[`from django_filesystem_migrations.models import ModelWithFilesystem`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/models.py#L14)
+
+Inherit this abstract model and declare `filesystem = Filesystem(...)` on each concrete model.
+
+#### `ModelWithFilesystem.fs_migration_needed`
+
+Check whether the row’s recorded version differs from `filesystem.current`.
+
+#### `ModelWithFilesystem.get_storage_path_for_version`
+
+Compute a canonical directory without probing disk. Omit `version` for the latest layout or
+pass `row.fs_version` for the layout recorded in the database.
+
+`get_storage_path_for_version(version: str | None = None) -> Path`
+
+### `File`
+
+[`from django_filesystem_migrations.models import File`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/models.py#L35)
+
+Inherit this abstract model to register files by their storage key. Add the relationship to the owner.
+Saving a `path` populates `size` and fills an empty `mimetype`. Override `guess_mimetype(path)` to customize
+detection. Supply file metadata explicitly on bulk inserts.
+
+#### `File.publish`
+
+Publish local bytes to a Django storage backend under the same key and return the hexadecimal
+SHA-256 digest. This call waits for the upload. Identical existing content is accepted. Different content
+raises `FileExistsError` unless `replace=True` and the backend supports replacement.
+
+`publish(remote: Storage, *, replace: bool = False) -> str`
+
+### `missing_files`
+
+[`from django_filesystem_migrations.models import missing_files`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/models.py#L82)
+
+Pass owner and file querysets, the foreign key attribute name and a batch of field dictionaries.
+Return the IDs of owners with existing files and the missing records to insert. Finish scanning first, then
+call this function and insert the rows in the same short transaction.
+
+`missing_files(owners, files, owner_id: str, batch)`
+
+### `S3Storage`
+
+[`from django_filesystem_migrations.s3 import S3Storage`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/s3.py#L33)
+
+Install the `s3` extra for S3 reads, verified uploads and conditional replacement.
+
+`S3Storage(*, if_none_match: bool | None = None, **options)`
+
+#### `S3Storage.existing_outputs`
+
+Share a paginated listing of keys under `prefix` across a batch of uploads.
+
+`existing_outputs(prefix, *, new=False, listed=None)`
+
+#### `S3Storage.open_range`
+
+Read bytes beginning at `start` up to but excluding `stop`.
+
+`open_range(name, start, stop)`
+
+### `LocalStorage`
+
+[`from django_filesystem_migrations.storage import LocalStorage`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/storage.py#L19)
+
+Provide a `remote` property and optionally override [`recorded()`](#localstoragerecorded) to expose a file catalog.
+Writes stay local. A read-only open can use the remote when local bytes are missing. `exists()`, `size()`
+and `children()` can consult the catalog without a network listing. `listdir(path)` combines the local
+directory with immediate children from that catalog.
+
+#### `LocalStorage.read_remote`
+
+Applications with in-flight uploads can wait on a missing key here.
+
+`read_remote(name, open_file)`
+
+#### `LocalStorage.recorded`
+
+Scope the optional file catalog (path, size) to the owner of this key.
+
+`recorded(name: str) -> QuerySet | None`
+
+#### `LocalStorage.chunks`
+
+Read a sequential stream without restoring it into the local directory.
+
+`chunks(name)`
+
+#### `LocalStorage.restore_root`
+
+By default a restored link can only reach this storage location.
+
+`restore_root(path: Path) -> Path`
+
+#### `LocalStorage.restore`
+
+Restore missing local bytes and recreate relative links after restoring their targets. Use [`restore_root()`](#localstoragerestore_root) to limit link destinations.
+
+`restore(name, *, recorded=True, authorize=None, regular_only=False)`
+
+### `compare_remote`
+
+[`from django_filesystem_migrations.storage import compare_remote`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/storage.py#L286)
+
+Compare a pre-existing remote object against the local SHA-256.
+
+`compare_remote(remote: Storage, name: str, expected: str) -> None`
+
+### `upload_file`
+
+[`from django_filesystem_migrations.uploads import upload_file`](https://github.com/ArchiveBox/django-filesystem-migrations/blob/main/django_filesystem_migrations/uploads.py#L103)
+
+Publish from local storage, optionally using a worker's listing and file fingerprint.
+
+```python
+upload_file(
+    storage, name, expected=None, existing=None, replacement=False,
+    source_name=None, saved_hash=None, *, remote=None,
+)
+```

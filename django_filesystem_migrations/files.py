@@ -21,7 +21,9 @@ class MigrationError(RuntimeError):
 
 
 def trees_match(old_dir: Path, new_dir: Path, *, preserved: Callable[[Path, Path], Path | None] | None = None) -> bool:
-    """Every source entry must survive. A merge may also have destination-only files."""
+    """Check that every source entry survived the move. Extra destination files are allowed.
+    Supply `preserved(source, destination_directory)` to locate a saved copy of a conflicting file.
+    """
     if old_dir.is_symlink():
         try:
             return new_dir.exists() and old_dir.resolve() == new_dir.resolve()
@@ -59,7 +61,11 @@ def move_tree(
     preserve: Callable[[Path, Path], Path] | None = None,
     preserved: Callable[[Path, Path], Path | None] | None = None,
 ) -> tuple[Path, Path] | None:
-    """Rename if possible, otherwise copy and verify. Cleanup follows metadata conversion."""
+    """Try a rename first. A merge or cross-device move copies the tree and verifies the result,
+    leaving the original for the caller to clean up. A conflict raises `MigrationError` unless
+    `preserve(source, destination_file)` saves the conflicting top-level file. Supply `preserved`
+    so `trees_match()` can find that copy.
+    """
     if old_dir == new_dir:
         return None
     if old_dir.is_symlink():

@@ -22,6 +22,7 @@ uploads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="upload")
 small_uploads = ThreadPoolExecutor(max_workers=UPLOAD_BATCH_SIZE, thread_name_prefix="small-upload")
 
 
+# api: ignore
 class UploadQueue:
     """Drain completed transfers in completion order, retaining a page in flight."""
 
@@ -184,6 +185,7 @@ def upload_file(storage, name, expected=None, existing=None, replacement=False, 
     return digest
 
 
+# api: ignore
 def upload_link(storage, name, target, existing, *, native, replacement, suffix):
     """Preserve symlink text independently of whether the target is cached here."""
 

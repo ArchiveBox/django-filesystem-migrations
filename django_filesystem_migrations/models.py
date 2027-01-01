@@ -12,7 +12,7 @@ from .uploads import upload_file
 
 
 class ModelWithFilesystem(models.Model):
-    """Declare filesystem = Filesystem(...) on each concrete model."""
+    """Inherit this abstract model and declare `filesystem = Filesystem(...)` on each concrete model."""
 
     filesystem: ClassVar[Filesystem]
     fs_version: str
@@ -22,15 +22,21 @@ class ModelWithFilesystem(models.Model):
 
     @property
     def fs_migration_needed(self) -> bool:
+        """Check whether the row’s recorded version differs from `filesystem.current`."""
         return self.filesystem.normalize(self.fs_version) != self.filesystem.current
 
     def get_storage_path_for_version(self, version: str | None = None) -> Path:
-        """Return the canonical path, without probing legacy directories."""
+        """Compute a canonical directory without probing disk. Omit `version` for the latest layout or
+        pass `row.fs_version` for the layout recorded in the database.
+        """
         return self.filesystem.path(self, self.filesystem.current if version is None else self.filesystem.normalize(version))
 
 
 class File(models.Model):
-    """A local file registered by its storage key. Subclasses supply ownership."""
+    """Inherit this abstract model to register files by their storage key. Add the relationship to the owner.
+    Saving a `path` populates `size` and fills an empty `mimetype`. Override `guess_mimetype(path)` to customize
+    detection. Supply file metadata explicitly on bulk inserts.
+    """
 
     path = models.FileField(max_length=4096)
     mimetype = models.TextField(blank=True, default="")
@@ -44,7 +50,10 @@ class File(models.Model):
         return mimetypes.guess_file_type(path)[0] or "application/octet-stream"
 
     def publish(self, remote: Storage, *, replace: bool = False) -> str:
-        """Publish the local bytes under the same key and return their SHA-256."""
+        """Publish local bytes to a Django storage backend under the same key and return the hexadecimal
+        SHA-256 digest. This call waits for the upload. Identical existing content is accepted. Different content
+        raises `FileExistsError` unless `replace=True` and the backend supports replacement.
+        """
         if not self.path.name:
             raise ValueError("Missing file path")
         return upload_file(self.path.storage, self.path.name, replacement=replace, remote=remote)
@@ -71,7 +80,10 @@ class File(models.Model):
 
 
 def missing_files(owners, files, owner_id: str, batch):
-    """Return previously populated owners and missing rows inside the caller's insert transaction."""
+    """Pass owner and file querysets, the foreign key attribute name and a batch of field dictionaries.
+    Return the IDs of owners with existing files and the missing records to insert. Finish scanning first, then
+    call this function and insert the rows in the same short transaction.
+    """
     # The caller finishes all filesystem work before locking. A deletion or a
     # layout change between scan and registration must only skip that owner.
     ids = {item[owner_id] for item in batch}

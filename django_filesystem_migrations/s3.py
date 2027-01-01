@@ -31,6 +31,8 @@ def parse_s3_timestamp(value):
 
 
 class S3Storage(DjangoS3Storage):
+    """Install the `s3` extra for S3 reads, verified uploads and conditional replacement."""
+
     small_upload_bytes = SMALL_UPLOAD_BYTES
     # django-storages sets these attributes dynamically from backend options.
     bucket_name: str
@@ -155,6 +157,7 @@ class S3Storage(DjangoS3Storage):
             del self._connections.upload_name
 
     def existing_outputs(self, prefix, *, new=False, listed=None):
+        """Share a paginated listing of keys under `prefix` across a batch of uploads."""
         if new:
             return {}
         return listed if listed is not None else dict(self.iter_objects(prefix))
@@ -320,6 +323,8 @@ class S3Storage(DjangoS3Storage):
             yield from page.get("Contents", ())
 
     def open_range(self, name, start, stop):
+        """Read bytes beginning at `start` up to but excluding `stop`."""
+
         def fetch(key):
             # Range reads run on the download pool. As with full reads,
             # share the client so each thread doesn't retain a boto3 resource

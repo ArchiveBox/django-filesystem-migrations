@@ -17,7 +17,14 @@ type Operation[T] = Callable[[T, Path, Path], tuple[Path, Path] | None]
 
 @dataclass(frozen=True)
 class Migration[T]:
-    """A layout change. Return a source/destination pair if cleanup must wait."""
+    """Describe one step between layouts. Give `source` either one version or a tuple of versions sharing a
+    successor. Each version needs a unique route to the latest layout. Use `source_path(row)` to locate a historical
+    directory when the normal path function cannot.
+
+    Both `forwards(row, source, destination)` and `backwards(row, source, destination)` receive paths in the
+    direction of travel. Make each operation safe to repeat after partial work. Return a pair of paths for
+    deferred cleanup or `None` when there is nothing to clean up.
+    """
 
     source: str | tuple[str, ...]
     target: str
@@ -29,7 +36,15 @@ class Migration[T]:
 
 
 class Filesystem[T: Model]:
-    """Declare the paths and migrations and provide the model’s fs_version field."""
+    """Declare this on a concrete `ModelWithFilesystem`. Supply `path(row, version)` returning a local
+    `Path` and an ordered sequence of migrations. The final target becomes `current`. The `paths` mapping records
+    the next version for every source. Use `normalize` to map historical spellings to declared versions.
+
+    Django adds an indexed `fs_version` field defaulting to the latest version. Its width fits the longest version
+    with a minimum of ten characters. `help_text` describes this field. `modified_field` names an optional timestamp
+    to update with the version. Use `finish(row, original_version, source_dir, moved)` to reconcile file metadata
+    and perform verified cleanup after the last step, before the row is updated.
+    """
 
     def __init__(
         self,
@@ -70,6 +85,7 @@ class Filesystem[T: Model]:
         cls.add_to_class("fs_version", CharField(max_length=width, db_index=True, default=self.current, help_text=self.help_text))
 
     def supports(self, version: str) -> bool:
+        """Check whether a version is recognized after applying `normalize`."""
         version = self.normalize(version)
         return version == self.current or version in self.paths
 
@@ -85,6 +101,10 @@ class Filesystem[T: Model]:
     def plan(self, version: str, target: str) -> list[tuple[str, Operation[T], Callable[[T], Path] | None]]:
         # A historical alias may share a successor with another version. Only
         # reverse an explicit ancestor chain, never move sideways via a merge.
+        """Return ordered triples of destination version, operation and optional source locator for declared
+        versions. An unknown or disconnected version raises `ValueError`. A missing reverse operation raises
+        Django’s `IrreversibleError` before any files move.
+        """
         route = self._route(version)
         if target in route:
             return [(self.paths[v], self._steps[v].forwards, self._steps[v].source_path) for v in route[: route.index(target)]]
@@ -100,7 +120,13 @@ class Filesystem[T: Model]:
         return result
 
     def migrate(self, instance: T, *, target: str | None = None, source_dir: Path | None = None) -> list[tuple[Path, Path]]:
-        """Run idempotent operations, then checkpoint the entire verified chain."""
+        """Move the row to `target` or the current layout. An explicit `source_dir` overrides the first lookup.
+        Return the collected path pairs, or an empty list if no step was needed.
+
+        On failure the in-memory version is restored and the exception propagates. Completed filesystem operations
+        remain on disk. A saved row advances only if the database still holds its starting version. Reload the row
+        to check for a concurrent change or deletion.
+        """
         # Django creates fs_version in contribute_to_class. Keep the runtime
         # bound importable before the app registry builds concrete models.
         row = cast("ModelWithFilesystem", instance)

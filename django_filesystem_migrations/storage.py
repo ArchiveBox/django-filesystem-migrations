@@ -17,7 +17,11 @@ _downloads = BoundedSemaphore(DOWNLOAD_WORKERS)
 
 
 class LocalStorage(FileSystemStorage):
-    """Keep the writable location local. Resolve the remote only on a missing read."""
+    """Provide a `remote` property and optionally override `recorded()` to expose a file catalog.
+    Writes stay local. A read-only open can use the remote when local bytes are missing. `exists()`, `size()`
+    and `children()` can consult the catalog without a network listing. `listdir(path)` combines the local
+    directory with immediate children from that catalog.
+    """
 
     temp_prefix = ".restore-"
     link_suffix: str | None = None
@@ -188,7 +192,7 @@ class LocalStorage(FileSystemStorage):
         return destination
 
     def restore(self, name, *, recorded=True, authorize=None, regular_only=False):
-        """Restore the original storage tree, publishing the body before its symlinks."""
+        """Restore missing local bytes and recreate relative links after restoring their targets. Use `restore_root()` to limit link destinations."""
         path = Path(self.path(name))
         root = self.restore_root(path)
         if path.is_file() and not path.is_symlink() and path.resolve() == path:
@@ -300,6 +304,7 @@ def fingerprint(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
+# api: ignore
 def cached_sha256(signature: list[int], saved: tuple[int, int, str] | None) -> str | None:
     """Reuse a saved digest only for a file unchanged since the report began."""
     # ctime catches same-size edits even when a subprocess restores mtime.
