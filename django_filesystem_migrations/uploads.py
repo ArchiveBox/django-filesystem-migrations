@@ -110,6 +110,15 @@ def upload_file(storage, name, expected=None, existing=None, replacement=False, 
     with path.open("rb") as source:
         if fingerprint(os.fstat(source.fileno())) != expected:
             raise OSError(f"Changed before upload: {name}")
+        if existing is None and hasattr(remote, "existing_outputs"):
+            if replacement:
+                # A direct File.publish has no worker listing. Obtain the
+                # current ETag for the replacement's conditional write.
+                existing = remote.existing_outputs(name)
+            elif getattr(remote, "if_none_match", False) and not getattr(remote, "link_suffix", None):
+                # The conditional PUT detects collisions without a HEAD.
+                # Separate link markers cannot be protected by that PUT.
+                existing = {}
         # A takeover can leave large, different versions on two nodes.
         # Reject unequal lengths from the fresh LIST before reading either
         # file. Equal sizes still require digest verification. Aliases have
