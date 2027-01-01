@@ -32,7 +32,7 @@ def replace_output(remote, name, source, existing, started, digest):
         from copy import copy
 
         # Django's save() picks a different filename on collision. A declared
-        # replacement must keep the exact validated archive key. Set overwrite
+        # replacement must keep the exact validated storage key. Set overwrite
         # options on a private copy so unrelated uploads keep their defaults.
         if hasattr(remote, "overwrite_files"):
             remote = copy(remote)
@@ -41,7 +41,7 @@ def replace_output(remote, name, source, existing, started, digest):
             remote = copy(remote)
             remote.write_mode = "overwrite"
         if remote._save(name, File(source, name=name)) != name:
-            raise OSError(f"Storage changed the archive key: {name}")
+            raise OSError(f"Storage changed the key: {name}")
         return
     remote.replace_existing(name, File(source, name=name), existing.get(name) if existing else None, started, digest)
 
@@ -105,7 +105,7 @@ def upload_file(storage, name, expected=None, existing=None, replacement=False, 
                 compare_remote(remote, name, digest)
             else:
                 if saved != name:
-                    raise OSError(f"Storage changed the archive key: {name}")
+                    raise OSError(f"Storage changed the key: {name}")
     if fingerprint(path.lstat()) != expected:
         raise OSError(f"Changed during upload: {name}")
     return digest
@@ -157,5 +157,5 @@ def upload_link(storage, name, target, existing, *, native, replacement, suffix)
         # A materialized object at this name would mask the symlink forever.
         raise FileExistsError(name)
     elif remote.save(link, ContentFile(data)) != link:
-        raise OSError(f"Storage changed the archive key: {link}")
+        raise OSError(f"Storage changed the key: {link}")
     return digest
