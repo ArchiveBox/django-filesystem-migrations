@@ -1,0 +1,21 @@
+.gitignore
+  s_557010352b5004::t_e581a46fafac07 1-6
+LICENSE
+  s_557010352b5004::t_05211216e98c51 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "43a7930a449bc91a9372b5e95cd286c82c421303",
+  "prompts": {},
+  "sessions": {
+    "s_557010352b5004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a272de-befb-7641-b94a-9064172da766",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
