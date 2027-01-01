@@ -304,7 +304,6 @@ def fingerprint(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-# api: ignore
 def cached_sha256(signature: list[int], saved: tuple[int, int, str] | None) -> str | None:
     """Reuse a saved digest only for a file unchanged since the report began."""
     # ctime catches same-size edits even when a subprocess restores mtime.
