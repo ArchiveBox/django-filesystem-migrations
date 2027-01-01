@@ -1,0 +1,161 @@
+"""Publish immutable local files and explicit replacements to Django storage."""
+
+import hashlib
+import os
+import stat
+from pathlib import Path
+
+from django.core.files import File
+from django.core.files.base import ContentFile
+from django.core.files.storage import FileSystemStorage
+
+from .storage import cached_sha256, compare_remote, fingerprint
+
+
+def replace_output(remote, name, source, existing, started, digest):
+
+    if isinstance(remote, FileSystemStorage):
+        import shutil
+
+        from atomicwrites import atomic_write
+
+        path = Path(remote.path(name))
+        if path.is_symlink():
+            raise FileExistsError(name)
+        if started is not None and path.stat().st_mtime > started:
+            # Recover a crash after publication but before the checkpoint.
+            return compare_remote(remote, name, digest)
+        with atomic_write(path, mode="wb", overwrite=True) as target:
+            shutil.copyfileobj(source, target)
+        return
+    if not hasattr(remote, "replace_existing"):
+        from copy import copy
+
+        # Django's save() picks a different filename on collision. A declared
+        # replacement must keep the exact validated archive key. Set overwrite
+        # options on a private copy so unrelated uploads keep their defaults.
+        if hasattr(remote, "overwrite_files"):
+            remote = copy(remote)
+            remote.overwrite_files = True
+        if hasattr(remote, "write_mode"):
+            remote = copy(remote)
+            remote.write_mode = "overwrite"
+        if remote._save(name, File(source, name=name)) != name:
+            raise OSError(f"Storage changed the archive key: {name}")
+        return
+    remote.replace_existing(name, File(source, name=name), existing.get(name) if existing else None, started, digest)
+
+
+def upload_file(storage, name, expected=None, existing=None, replacement=False, source_name=None, saved_hash=None, *, remote=None) -> str:
+    """Publish from local storage, optionally using a worker's listing and file fingerprint."""
+    if remote is None:
+        remote = storage.remote
+    path = Path(storage.path(source_name or name))
+    if expected is None:
+        expected = fingerprint(path.lstat())
+    # A local miss here must never re-upload the remote fallback.
+    with path.open("rb") as source:
+        if fingerprint(os.fstat(source.fileno())) != expected:
+            raise OSError(f"Changed before upload: {name}")
+        # A takeover can leave large, different versions on two nodes.
+        # Reject unequal lengths from the fresh LIST before reading either
+        # file. Equal sizes still require digest verification. Aliases have
+        # no direct listing and explicit reruns can replace a different size.
+        listed_size = None
+        if existing and hasattr(remote, "listed_size"):
+            listed_size = remote.listed_size(name, existing.get(name))
+            if not replacement and listed_size is not None and listed_size != expected[2]:
+                raise FileExistsError(name)
+        exists = name in existing if existing is not None else remote.exists(name)
+        digest = None if exists else cached_sha256(expected, saved_hash)
+        if digest is None:
+            saved_hash = None
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            source.seek(0)
+        if exists and replacement:
+            # A multipart completion can outlive the client. Replacing its
+            # already correct output on every pass repeats the same timeout
+            # and prevents the transfer from completing. Compare only direct
+            # files of matching size, never follow a stored symlink to decide
+            # a replacement. Different bytes still require the original ETag.
+            if isinstance(remote, FileSystemStorage):
+                info = Path(remote.path(name)).lstat()
+                same_size = stat.S_ISREG(info.st_mode) and info.st_size == expected[2]
+            else:
+                same_size = listed_size == expected[2]
+            if same_size:
+                try:
+                    compare_remote(remote, name, digest)
+                except FileExistsError:
+                    same_size = False
+            if not same_size:
+                replace_output(remote, name, source, existing, None, digest)
+        elif exists and existing is not None and hasattr(remote, "verify_existing"):
+            remote.verify_existing(name, bytes.fromhex(digest), existing.get(name))
+        elif exists:
+            compare_remote(remote, name, digest)
+        else:
+            try:
+                saved = remote.save(name, File(source, name=name))
+            except FileExistsError:
+                # Conditional writes can fail after the SDK consumed the body.
+                if saved_hash:
+                    source.seek(0)
+                    digest = hashlib.file_digest(source, "sha256").hexdigest()
+                compare_remote(remote, name, digest)
+            else:
+                if saved != name:
+                    raise OSError(f"Storage changed the archive key: {name}")
+    if fingerprint(path.lstat()) != expected:
+        raise OSError(f"Changed during upload: {name}")
+    return digest
+
+
+def upload_link(storage, name, target, existing, *, native, replacement, suffix):
+    """Preserve symlink text independently of whether the target is cached here."""
+
+    remote = storage.remote
+    data = os.fsencode(target)
+    digest = hashlib.sha256(data).hexdigest()
+    if isinstance(remote, FileSystemStorage) and native:
+        # Only verified relative symlinks can be native on another
+        # filesystem. A copied absolute symlink could read that host's own files.
+        path = Path(remote.path(name))
+        if Path(target).is_absolute() or not (path.parent / target).resolve().is_relative_to(Path(remote.location).resolve()):
+            raise ValueError(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.parent.resolve() != path.parent:
+            raise ValueError(name)
+        try:
+            path.symlink_to(target)
+        except FileExistsError:
+            if not path.is_symlink():
+                raise
+            if os.readlink(path) != target:
+                if not replacement:
+                    raise
+                from tempfile import TemporaryDirectory
+
+                # Never write through the old symlink, even momentarily. Rename
+                # within the same filesystem so readers see either whole target.
+                with TemporaryDirectory(dir=path.parent) as tmp:
+                    pending = Path(tmp) / "symlink"
+                    pending.symlink_to(target)
+                    pending.replace(path)
+        return digest
+
+    # Object stores can represent a symlink as one small
+    # object. Keep the exact target, even for a chain, directory, cycle or
+    # broken symlink. Only readers resolve it, checking containment at each hop.
+    link = name + suffix
+    if link in existing if existing is not None else remote.exists(link):
+        if replacement:
+            replace_output(remote, link, ContentFile(data), existing, None, digest)
+        else:
+            compare_remote(remote, link, digest)
+    elif name in existing if existing is not None else remote.exists(name):
+        # A materialized object at this name would mask the symlink forever.
+        raise FileExistsError(name)
+    elif remote.save(link, ContentFile(data)) != link:
+        raise OSError(f"Storage changed the archive key: {link}")
+    return digest
