@@ -19,6 +19,7 @@ from django_filesystem_migrations.models import File, ModelWithFilesystem
 def directory(document, version):
     return Path(settings.MEDIA_ROOT) / version / str(document.pk)
 
+
 def rename(document, source, destination):
     if destination.is_dir() and not source.exists():
         return
@@ -30,6 +31,7 @@ def rename(document, source, destination):
 
 class Document(ModelWithFilesystem):
     """Your model, can be anything. Attach filesystem field to it + a path + migrations"""
+
     filesystem = Filesystem(
         path=directory,
         migrations=[Migration("1", "2", rename, backwards=rename)],

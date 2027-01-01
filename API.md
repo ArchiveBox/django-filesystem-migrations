@@ -34,7 +34,7 @@ with a minimum of ten characters. `help_text` describes this field. `modified_fi
 to update with the version. Use `finish(row, original_version, source_dir, moved)` to reconcile file metadata
 and perform verified cleanup after the last step, before the row is updated.
 
-```python
+```text
 Filesystem(
     *, path, migrations, help_text='', modified_field=None, normalize=str,
     finish=None,
@@ -98,7 +98,7 @@ so [`trees_match()`](#trees_match) can find that copy.
 
 Yield keys and lstat results, optionally collecting links without following them.
 
-```python
+```text
 local_outputs(
     root, base, *, since=0, directories=None, aliases=None,
     valid_name=LocalStorage.valid_name, skip=None, priority=None,
@@ -221,7 +221,7 @@ Compare a pre-existing remote object against the local SHA-256.
 
 Publish from local storage, optionally using a worker's listing and file fingerprint.
 
-```python
+```text
 upload_file(
     storage, name, expected=None, existing=None, replacement=False,
     source_name=None, saved_hash=None, *, remote=None,
