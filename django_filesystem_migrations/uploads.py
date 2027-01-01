@@ -93,10 +93,13 @@ def upload_file(storage, name, expected=None, existing=None, replacement=False, 
             except FileNotFoundError:
                 exists = False
             else:
-                if not stat.S_ISREG(info.st_mode):
+                if stat.S_ISLNK(info.st_mode):
                     raise FileExistsError(name)
                 exists = True
-                listed_size = info.st_size
+                # A backend can expose an existing object as a stream.
+                # Only a regular file has a byte count suitable for comparison.
+                if stat.S_ISREG(info.st_mode):
+                    listed_size = info.st_size
         else:
             exists = name in existing if existing is not None else remote.exists(name)
         digest = None if exists else cached_sha256(expected, saved_hash)
