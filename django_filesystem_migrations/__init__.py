@@ -3,10 +3,10 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from django.db.migrations.exceptions import IrreversibleError
-from django.db.models import CharField
+from django.db.models import CharField, Model
 from django.utils import timezone
 
 if TYPE_CHECKING:
@@ -28,7 +28,7 @@ class Migration[T]:
     source_path: Callable[[T], Path] | None = None
 
 
-class Filesystem[T: ModelWithFilesystem]:
+class Filesystem[T: Model]:
     """Declare the paths and migrations and provide the model’s fs_version field."""
 
     def __init__(
@@ -64,7 +64,10 @@ class Filesystem[T: ModelWithFilesystem]:
         # then do we know this model's current layout. A plain CharField keeps
         # the same migration state as a hand-written field with this default.
         setattr(cls, name, self)
-        cls.add_to_class("fs_version", CharField(max_length=10, db_index=True, default=self.current, help_text=self.help_text))
+        # Retain the original width for existing short versions. A longer
+        # source must also fit when an application reverses the migration.
+        width = max(10, len(self.current), *(len(version) for version in self.paths))
+        cls.add_to_class("fs_version", CharField(max_length=width, db_index=True, default=self.current, help_text=self.help_text))
 
     def supports(self, version: str) -> bool:
         version = self.normalize(version)
@@ -98,9 +101,12 @@ class Filesystem[T: ModelWithFilesystem]:
 
     def migrate(self, instance: T, *, target: str | None = None, source_dir: Path | None = None) -> list[tuple[Path, Path]]:
         """Run idempotent operations, then checkpoint the entire verified chain."""
-        original = instance.fs_version
+        # Django creates fs_version in contribute_to_class. Keep the runtime
+        # bound importable before the app registry builds concrete models.
+        row = cast("ModelWithFilesystem", instance)
+        original = row.fs_version
         version = self.normalize(original)
-        target = self.current if target is None else target
+        target = self.current if target is None else self.normalize(target)
         steps = self.plan(version, target)
         if not steps:
             return []
@@ -117,7 +123,7 @@ class Filesystem[T: ModelWithFilesystem]:
                 if pair is not None:
                     moved.append(pair)
                 version = destination
-                instance.fs_version = version
+                row.fs_version = version
                 source = None
             if self.finish:
                 self.finish(instance, original, source_dir, moved)
@@ -134,5 +140,5 @@ class Filesystem[T: ModelWithFilesystem]:
             return moved
         except BaseException:
             # The same in-memory instance can be retried after an interruption.
-            instance.fs_version = original
+            row.fs_version = original
             raise

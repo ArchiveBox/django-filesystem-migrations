@@ -4,7 +4,7 @@
 
 Import `ModelWithFilesystem` and `File` from `django_filesystem_migrations.models`. Both are abstract. Applications choose their concrete tables and relationships.
 
-Declare `filesystem = Filesystem(...)` on the concrete model. Django adds an indexed `fs_version` character field with a maximum length of 10 and the current version as its default. Use `row.fs_migration_needed` to compare that field with `row.filesystem.current`.
+Declare `filesystem = Filesystem(...)` on the concrete model. Django adds an indexed `fs_version` character field with the current version as its default. The field fits the longest declared version, with a minimum width of 10 characters. Use `row.fs_migration_needed` to compare that field with `row.filesystem.current`.
 
 `row.get_storage_path_for_version(version=None)` computes the path for a layout. Omitting the version returns the latest layout's path. Pass `row.fs_version` for the layout recorded on the row.
 

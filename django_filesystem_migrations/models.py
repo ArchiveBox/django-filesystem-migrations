@@ -22,7 +22,7 @@ class ModelWithFilesystem(models.Model):
 
     @property
     def fs_migration_needed(self) -> bool:
-        return self.fs_version != self.filesystem.current
+        return self.filesystem.normalize(self.fs_version) != self.filesystem.current
 
     def get_storage_path_for_version(self, version: str | None = None) -> Path:
         """Return the canonical path, without probing legacy directories."""
@@ -52,7 +52,11 @@ class File(models.Model):
     def save(self, *args, **kwargs):
         # FileField.save() commits the bytes before calling the model's save().
         # Manifest imports use bulk_create, so they never touch file contents.
-        if self.path and self.path.name and (kwargs.get("update_fields") is None or "path" in kwargs["update_fields"]):
+        fields = kwargs.get("update_fields")
+        if fields is not None:
+            # Materialize a one-shot iterable once, before testing membership.
+            fields = kwargs["update_fields"] = set(fields)
+        if self.path and self.path.name and (fields is None or "path" in fields):
             # Backfill can register manifest entries before their bytes are
             # available. An unrelated metadata save must retain that size.
             try:
@@ -61,6 +65,6 @@ class File(models.Model):
                 if self._state.adding:
                     raise
             self.mimetype = self.mimetype or self.guess_mimetype(self.path.name)
-            if kwargs.get("update_fields") is not None:
-                kwargs["update_fields"] = {*kwargs["update_fields"], "size", "mimetype"}
+            if fields is not None:
+                fields.update(("size", "mimetype"))
         super().save(*args, **kwargs)

@@ -3,6 +3,7 @@
 import hashlib
 import os
 import stat
+from collections.abc import Mapping
 from pathlib import Path
 
 from django.core.files import File
@@ -12,14 +13,32 @@ from django.core.files.storage import FileSystemStorage
 from .storage import cached_sha256, compare_remote, fingerprint
 
 
-def replace_output(remote, name, source, existing, started, digest):
+def _destination(remote, name):
+    path = Path(remote.path(name))
+    # Check parents before mkdir or opening a file. The configured storage
+    # root itself may be a symlink (for example /tmp on macOS).
+    root = Path(remote.location)
+    if path.parent.resolve() != root.resolve() / path.parent.relative_to(root):
+        raise ValueError(name)
+    return path
 
+
+def _save_exact(remote, name, content, *, replace=False):
+    saved = remote._save(name, content) if replace else remote.save(name, content)
+    if saved != name:
+        # A concurrent writer may have won since LIST. Django can then
+        # create a new, uniquely suffixed object. Only remove our own result.
+        remote.delete(saved)
+        raise FileExistsError(name)
+
+
+def replace_output(remote, name, source, existing, started, digest):
     if isinstance(remote, FileSystemStorage):
         import shutil
 
         from atomicwrites import atomic_write
 
-        path = Path(remote.path(name))
+        path = _destination(remote, name)
         if path.is_symlink():
             raise FileExistsError(name)
         if started is not None and path.stat().st_mtime > started:
@@ -40,8 +59,7 @@ def replace_output(remote, name, source, existing, started, digest):
         if hasattr(remote, "write_mode"):
             remote = copy(remote)
             remote.write_mode = "overwrite"
-        if remote._save(name, File(source, name=name)) != name:
-            raise OSError(f"Storage changed the key: {name}")
+        _save_exact(remote, name, File(source, name=name), replace=True)
         return
     remote.replace_existing(name, File(source, name=name), existing.get(name) if existing else None, started, digest)
 
@@ -62,11 +80,25 @@ def upload_file(storage, name, expected=None, existing=None, replacement=False, 
         # file. Equal sizes still require digest verification. Aliases have
         # no direct listing and explicit reruns can replace a different size.
         listed_size = None
-        if existing and hasattr(remote, "listed_size"):
+        if isinstance(existing, Mapping) and existing and hasattr(remote, "listed_size"):
             listed_size = remote.listed_size(name, existing.get(name))
             if not replacement and listed_size is not None and listed_size != expected[2]:
                 raise FileExistsError(name)
-        exists = name in existing if existing is not None else remote.exists(name)
+        if isinstance(remote, FileSystemStorage):
+            # A native link is mutable and can point outside the bucket.
+            # Never follow it to compare bytes or report a successful PUT.
+            destination = _destination(remote, name)
+            try:
+                info = destination.lstat()
+            except FileNotFoundError:
+                exists = False
+            else:
+                if not stat.S_ISREG(info.st_mode):
+                    raise FileExistsError(name)
+                exists = True
+                listed_size = info.st_size
+        else:
+            exists = name in existing if existing is not None else remote.exists(name)
         digest = None if exists else cached_sha256(expected, saved_hash)
         if digest is None:
             saved_hash = None
@@ -78,11 +110,7 @@ def upload_file(storage, name, expected=None, existing=None, replacement=False, 
             # and prevents the transfer from completing. Compare only direct
             # files of matching size, never follow a stored symlink to decide
             # a replacement. Different bytes still require the original ETag.
-            if isinstance(remote, FileSystemStorage):
-                info = Path(remote.path(name)).lstat()
-                same_size = stat.S_ISREG(info.st_mode) and info.st_size == expected[2]
-            else:
-                same_size = listed_size == expected[2]
+            same_size = listed_size == expected[2]
             if same_size:
                 try:
                     compare_remote(remote, name, digest)
@@ -90,22 +118,20 @@ def upload_file(storage, name, expected=None, existing=None, replacement=False, 
                     same_size = False
             if not same_size:
                 replace_output(remote, name, source, existing, None, digest)
-        elif exists and existing is not None and hasattr(remote, "verify_existing"):
-            remote.verify_existing(name, bytes.fromhex(digest), existing.get(name))
+        elif exists and isinstance(existing, Mapping) and (verify := getattr(remote, "verify_existing", None)):
+            verify(name, bytes.fromhex(digest), existing.get(name))
         elif exists:
             compare_remote(remote, name, digest)
         else:
             try:
-                saved = remote.save(name, File(source, name=name))
+                _save_exact(remote, name, File(source, name=name))
             except FileExistsError:
                 # Conditional writes can fail after the SDK consumed the body.
                 if saved_hash:
                     source.seek(0)
                     digest = hashlib.file_digest(source, "sha256").hexdigest()
                 compare_remote(remote, name, digest)
-            else:
-                if saved != name:
-                    raise OSError(f"Storage changed the key: {name}")
+
     if fingerprint(path.lstat()) != expected:
         raise OSError(f"Changed during upload: {name}")
     return digest
@@ -120,12 +146,10 @@ def upload_link(storage, name, target, existing, *, native, replacement, suffix)
     if isinstance(remote, FileSystemStorage) and native:
         # Only verified relative symlinks can be native on another
         # filesystem. A copied absolute symlink could read that host's own files.
-        path = Path(remote.path(name))
+        path = _destination(remote, name)
         if Path(target).is_absolute() or not (path.parent / target).resolve().is_relative_to(Path(remote.location).resolve()):
             raise ValueError(name)
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.parent.resolve() != path.parent:
-            raise ValueError(name)
         try:
             path.symlink_to(target)
         except FileExistsError:
@@ -148,14 +172,25 @@ def upload_link(storage, name, target, existing, *, native, replacement, suffix)
     # object. Keep the exact target, even for a chain, directory, cycle or
     # broken symlink. Only readers resolve it, checking containment at each hop.
     link = name + suffix
+    # A direct object would mask the link. Some listings include a None
+    # placeholder at the logical name for a link with no direct object.
+    if isinstance(remote, FileSystemStorage):
+        # Marker files are regular objects too. Check both paths without
+        # following any link already present at the destination.
+        direct = os.path.lexists(_destination(remote, name))
+        if _destination(remote, link).is_symlink():
+            raise FileExistsError(link)
+    elif existing is None:
+        direct = remote.exists(name)
+    else:
+        direct = name in existing and (not isinstance(existing, Mapping) or existing[name] is not None)
+    if direct:
+        raise FileExistsError(name)
     if link in existing if existing is not None else remote.exists(link):
         if replacement:
             replace_output(remote, link, ContentFile(data), existing, None, digest)
         else:
             compare_remote(remote, link, digest)
-    elif name in existing if existing is not None else remote.exists(name):
-        # A materialized object at this name would mask the symlink forever.
-        raise FileExistsError(name)
-    elif remote.save(link, ContentFile(data)) != link:
-        raise OSError(f"Storage changed the key: {link}")
+    else:
+        _save_exact(remote, link, ContentFile(data))
     return digest

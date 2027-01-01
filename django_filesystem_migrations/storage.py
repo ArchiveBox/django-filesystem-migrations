@@ -83,7 +83,8 @@ class LocalStorage(FileSystemStorage):
             return size
 
     def children(self, name):
-        prefix = str(name).rstrip("/") + "/"
+        directory = str(name).rstrip("/")
+        prefix = directory + "/" if directory else ""
         # A paused generator must never pin a SQLite read cursor while the
         # caller fetches remote bytes. Exhaust one keyset page at a time.
         rows = self.recorded(name)

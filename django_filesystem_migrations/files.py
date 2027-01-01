@@ -3,6 +3,7 @@
 import filecmp
 import os
 import shutil
+import stat
 from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
@@ -62,7 +63,7 @@ def move_tree(
         return old_dir, new_dir
     if not old_dir.exists():
         return None
-    if new_dir.is_symlink():
+    if new_dir.is_symlink() or (new_dir.exists() and not new_dir.is_dir()):
         raise MigrationError(f"Migration would overwrite a different output: {new_dir}")
     if not new_dir.exists():
         new_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -74,6 +75,10 @@ def move_tree(
             return old_dir, new_dir
 
     def copy_file_without_overwriting(source: str, destination: str):
+        # copytree delegates special entries to this callback too. Opening a
+        # pipe can block the whole worker before verification ever runs.
+        if not stat.S_ISREG(os.lstat(source).st_mode):
+            raise MigrationError(f"Unsupported file type: {source}")
         path = Path(destination)
         if os.path.lexists(path):
             if not path.is_symlink() and path.is_file():
@@ -101,17 +106,27 @@ def move_tree(
 
     # copytree follows pre-existing destination directory symlinks. Refuse
     # them before copying, including when a previous run was interrupted.
+    matching_links: dict[Path, set[str]] = {}
     for source in old_dir.rglob("*"):
         destination = new_dir / source.relative_to(old_dir)
         if source.is_symlink():
             if destination.is_symlink() and destination.readlink() == source.readlink():
-                destination.unlink()
+                # Leaving an identical link untouched preserves the existing
+                # destination even if a later file conflicts or the process dies.
+                matching_links.setdefault(source.parent, set()).add(source.name)
             elif os.path.lexists(destination):
                 raise MigrationError(f"Migration would overwrite a different output: {destination}")
         elif destination.is_symlink():
             raise MigrationError(f"Migration would overwrite a different output: {destination}")
 
-    shutil.copytree(old_dir, new_dir, copy_function=copy_file_without_overwriting, dirs_exist_ok=True, symlinks=True)
+    shutil.copytree(
+        old_dir,
+        new_dir,
+        copy_function=copy_file_without_overwriting,
+        dirs_exist_ok=True,
+        symlinks=True,
+        ignore=lambda directory, names: matching_links.get(Path(directory), set()),
+    )
     if not trees_match(old_dir, new_dir, preserved=preserved):
         raise MigrationError(f"Migration incomplete: {old_dir}")
     return old_dir, new_dir

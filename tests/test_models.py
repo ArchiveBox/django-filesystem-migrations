@@ -43,6 +43,12 @@ def test_publish_attachment(tmp_path):
         class Meta:
             app_label = "tests"
 
+    from django_filesystem_migrations.storage import LocalStorage
+
+    class Catalog(LocalStorage):
+        def recorded(self, name):
+            return Attachment.objects.all()
+
     with connection.schema_editor() as editor:
         editor.create_model(Document)
         editor.create_model(Attachment)
@@ -64,6 +70,12 @@ def test_publish_attachment(tmp_path):
         attachment.refresh_from_db()
         assert attachment.size == (ROOT / "pyproject.toml").stat().st_size
         assert attachment.mimetype
+        attachment.mimetype = "application/toml"
+        attachment.save(update_fields=iter(["mimetype", "path"]))
+        attachment.refresh_from_db()
+        assert attachment.mimetype == "application/toml"
+        for root in ("", "/"):
+            assert list(Catalog().children(root)) == [(key, attachment.size)]
         assert not remote.exists(key)
         digest = hashlib.sha256((ROOT / "pyproject.toml").read_bytes()).hexdigest()
         assert attachment.publish(remote) == digest
@@ -78,3 +90,24 @@ def test_publish_attachment(tmp_path):
         with connection.schema_editor() as editor:
             editor.delete_model(Attachment)
             editor.delete_model(Document)
+
+
+@isolate_apps()
+def test_version_alias_and_field_length():
+    from django_filesystem_migrations.models import ModelWithFilesystem
+
+    class Document(ModelWithFilesystem):
+        filesystem = Filesystem(
+            path=lambda row, version: ROOT / version,
+            migrations=[Migration("version-2025", "version-2026", lambda *args: None)],
+            normalize=lambda value: "version-2026" if value == "latest" else value,
+        )
+
+        class Meta:
+            app_label = "tests"
+
+    assert Filesystem.__type_params__[0].__bound__ is models.Model
+    document = Document(fs_version="latest")
+    assert not document.fs_migration_needed
+    assert document.filesystem.migrate(document, target="latest") == []
+    assert Document._meta.get_field("fs_version").max_length >= len("version-2026")
