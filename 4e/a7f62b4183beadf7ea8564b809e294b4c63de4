@@ -1,0 +1,52 @@
+django_filesystem_migrations/files.py
+  s_f7f091a1158b0b::t_2c305eec69e753 24-26,64-68
+django_filesystem_migrations/s3.py
+  s_f7f091a1158b0b::t_2c305eec69e753 34-35,160,326
+  s_2cf435ee058639::t_76193ef3267c2e 327
+API.md
+  s_557010352b5004::t_3372131c17d841 3-8,220
+  s_f7f091a1158b0b::t_2c305eec69e753 10,12,14-16,18-20,22-35,38-41,44-121,123,125,127,129-131,133,135-137,139,141,143,145-147,149,151-219,221-229
+django_filesystem_migrations/storage.py
+  s_2cf435ee058639::t_f3cb6722c887b2 307
+  s_f7f091a1158b0b::t_2c305eec69e753 20-24,195
+django_filesystem_migrations/models.py
+  s_f7f091a1158b0b::t_2c305eec69e753 15,25,29-31,36-39,53-56,83-86
+django_filesystem_migrations/uploads.py
+  s_2cf435ee058639::t_f3cb6722c887b2 25,188
+.github/workflows/tests.yml
+  s_f7f091a1158b0b::t_db210a54f5d8e5 13-19
+django_filesystem_migrations/__init__.py
+  s_f7f091a1158b0b::t_2c305eec69e753 20-27,39-47,88,104-107,123-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4ea7f62b4183beadf7ea8564b809e294b4c63de4",
+  "prompts": {},
+  "sessions": {
+    "s_2cf435ee058639": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c6a5-5896-7562-9855-cdcf73958cae",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_557010352b5004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a272de-befb-7641-b94a-9064172da766",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_f7f091a1158b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cfe8-e04a-7a70-9c00-d88fe4c07914",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
