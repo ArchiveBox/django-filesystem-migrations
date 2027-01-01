@@ -109,5 +109,6 @@ def test_version_alias_and_field_length():
     assert Filesystem.__type_params__[0].__bound__ is models.Model
     document = Document(fs_version="latest")
     assert not document.fs_migration_needed
+    assert document.get_storage_path_for_version(document.fs_version) == document.get_storage_path_for_version()
     assert document.filesystem.migrate(document, target="latest") == []
     assert Document._meta.get_field("fs_version").max_length >= len("version-2026")

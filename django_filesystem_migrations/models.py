@@ -26,7 +26,7 @@ class ModelWithFilesystem(models.Model):
 
     def get_storage_path_for_version(self, version: str | None = None) -> Path:
         """Return the canonical path, without probing legacy directories."""
-        return self.filesystem.path(self, self.filesystem.current if version is None else version)
+        return self.filesystem.path(self, self.filesystem.current if version is None else self.filesystem.normalize(version))
 
 
 class File(models.Model):
