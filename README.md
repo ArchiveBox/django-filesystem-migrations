@@ -1,6 +1,9 @@
 # django-filesystem-migrations
 
-Give each Django row a directory and move it between layouts while the application keeps running. A worker or management command can upgrade one row at a time. Existing rows can still find files in their old directories until each move succeeds.
+Manage some files linked to a row in django, and handle moving/tranforming the files over time just like django migrations do for the database.
+Great for apps that have to manage a bunch of filesystem data alongside their database and decide to change the layout over time.
+
+Files can be upgraded one row at a time in a background worker, and reads to unmigrated records are smoothly translated between old version and new version until the migration is complete.
 
 Install from GitHub with `uv add git+https://github.com/ArchiveBox/django-filesystem-migrations.git`. Requires Python 3.13+ and Django 5.2+.
 
@@ -16,9 +19,7 @@ from django_filesystem_migrations.models import File, ModelWithFilesystem
 def directory(document, version):
     return Path(settings.MEDIA_ROOT) / version / str(document.pk)
 
-
 def rename(document, source, destination):
-    # A previous run may have renamed the directory before the database update.
     if destination.is_dir() and not source.exists():
         return
     if destination.exists():
@@ -28,6 +29,7 @@ def rename(document, source, destination):
 
 
 class Document(ModelWithFilesystem):
+    """Your model, can be anything. Attach filesystem field to it + a path + migrations"""
     filesystem = Filesystem(
         path=directory,
         migrations=[Migration("1", "2", rename, backwards=rename)],
