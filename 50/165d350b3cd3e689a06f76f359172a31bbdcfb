@@ -1,0 +1,64 @@
+django_filesystem_migrations/files.py
+  s_557010352b5004::t_931e401bb65efd 9,145,154-155,204,232
+  s_557010352b5004::t_ccdaf417b31c74 15
+  s_557010352b5004::t_a619f8366fb773 4,14,16-17,138-144,146-153,156-203,205-231,233-246
+django_filesystem_migrations/uploads.py
+  s_557010352b5004::t_931e401bb65efd 36,40
+  s_557010352b5004::t_a619f8366fb773 7,16-35,37-39,41-48
+  s_557010352b5004::t_57a5bffc9192c8 49
+django_filesystem_migrations/models.py
+  s_f7f091a1158b0b::t_95884738b007b7 71-93
+tests/test_filesystem.py
+  s_303f20b484c301::t_7d52f9f44ee1e2 174-210
+  s_557010352b5004::t_931e401bb65efd 211-234
+pyproject.toml
+  s_f7f091a1158b0b::t_95884738b007b7 13-15
+API.md
+  s_557010352b5004::t_3233c528214a50 46-51
+django_filesystem_migrations/s3.py
+  s_557010352b5004::t_931e401bb65efd 190-191
+  s_557010352b5004::t_a619f8366fb773 1-158,160-189,192-333
+  s_557010352b5004::t_ed1bb0580fa8c4 159
+tests/test_models.py
+  s_557010352b5004::t_0e7942136f1a51 10,20,77,79,81-93
+  s_557010352b5004::t_f12ff8c0ecace1 80
+django_filesystem_migrations/storage.py
+  s_557010352b5004::t_ccdaf417b31c74 63,280
+  s_557010352b5004::t_a619f8366fb773 4-6,14-17,22-23,59-62,65,119-151,153-164,171-250,253-279
+  s_f7f091a1158b0b::t_95884738b007b7 8,152
+  s_557010352b5004::t_4fd5e6738a52fc 165-170,251-252
+uv.lock
+  s_557010352b5004::t_c78afd56aefb97 20-47,80-84,95,97,105-121,131-139,183-194,220-231,249-257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "50165d350b3cd3e689a06f76f359172a31bbdcfb",
+  "prompts": {},
+  "sessions": {
+    "s_303f20b484c301": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2ce41-00cb-7ef1-9124-ecffabc13bca",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_557010352b5004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a272de-befb-7641-b94a-9064172da766",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_f7f091a1158b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cfe8-e04a-7a70-9c00-d88fe4c07914",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
